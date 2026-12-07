@@ -316,15 +316,43 @@ function sendResult(row){
     if(keepForLater(res)) queueRow(row);             // backend was busy: the row is NOT saved
   }).catch(function(){ queueRow(row); });            // offline -> keep it for next time
 }
+/* SHARED DEVICES (fixed 2026-12-07). A waiting row belongs to the learner who
+   earned it and is never re-labelled. It used to be stamped with whoever was
+   logged in now, so on a shared phone or computer learner A's offline score
+   reached the teacher under learner B's name.
+   - My own rows go up with my current pass (it may have been renewed).
+   - Another learner's row goes up exactly as it was made, with that learner's
+     own pass, so it is credited to them. If their pass no longer works, the row
+     waits on the device for their next log-in here; it is never sent as me.
+   - A row with no owner cannot be credited to anyone and is dropped. */
+function isAuthError(res){ return !!(res && res.ok===false && /session|device/i.test(res.error||"")); }
 function flushPending(){
   if(!SYNC_URL) return;
   var st=getStudent(); if(!st||!st.token) return;
+  var me=String(st.username||"").toLowerCase(); if(!me) return;
   var queue=loadPending(); if(!queue.length) return;
-  savePending([]);                                   // optimistic; re-queue failures
+  var mine=[], theirs=[], waiting=[];
   queue.forEach(function(row){
-    row.username=st.username; row.token=st.token; row.deviceId=deviceId(); row.deviceType=deviceType();
-    apiPost(row).then(function(res){ if(keepForLater(res)) queueRow(row); })
-               .catch(function(){ queueRow(row); });
+    var owner=String((row&&row.username)||"").toLowerCase();
+    if(!owner) return;                               // nobody to credit it to
+    if(owner===me) mine.push(row);
+    else if(row.token && !row.waitForOwner) theirs.push(row);
+    else waiting.push(row);                          // only its owner's log-in can send it
+  });
+  savePending(waiting);                              // optimistic; failures are re-queued
+  mine.forEach(function(row){
+    delete row.waitForOwner;
+    row.token=st.token; row.deviceId=deviceId(); row.deviceType=deviceType();   // fresh pass, same owner
+    apiPost(row).then(function(res){
+      if(isAuthError(res)){ queueRow(row); handleAuthLost(); return; }
+      if(keepForLater(res)) queueRow(row);
+    }).catch(function(){ queueRow(row); });
+  });
+  theirs.forEach(function(row){                      // sent untouched: their name, their pass
+    apiPost(row).then(function(res){
+      if(isAuthError(res)){ row.waitForOwner=true; queueRow(row); return; }   // never sign *me* out for it
+      if(keepForLater(res)) queueRow(row);
+    }).catch(function(){ queueRow(row); });
   });
 }
 /* How long this topic was open, so a score that arrived impossibly fast is visible
