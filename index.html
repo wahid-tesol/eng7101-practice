@@ -148,6 +148,11 @@
   .idgate{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
   .idcard{max-width:430px;width:100%;padding:30px 28px;text-align:center}
   .idcard .input{text-align:left}
+  .lgswap{margin-top:16px;padding:16px 16px 12px;border:1px solid var(--goldLine);background:var(--goldSoft);border-radius:12px;text-align:left}
+  .lgswap:focus{outline:none}
+  .lgswap-t{margin:0 0 6px;font-weight:700;font-size:15px;color:var(--ink)}
+  .lgswap-b{margin:0;font-size:13.5px;color:var(--inkSoft);line-height:1.5}
+  .lgswap .link{display:block;width:100%;text-align:center;padding:6px}
   .idlbl{display:block;text-align:left;font-size:12.5px;font-weight:700;color:var(--inkSoft);margin:13px 0 5px;letter-spacing:.02em}
   .lgterms{display:flex;align-items:flex-start;gap:10px;text-align:left;margin:18px 0 0;
     font-size:13.5px;color:var(--inkSoft);cursor:pointer;line-height:1.45}
@@ -476,8 +481,14 @@ function renderIdGate(){
       <span>I agree to the <a href="terms.html" target="_blank" rel="noopener">terms and conditions</a></span>
     </label>
     <div id="lgErr" style="display:none;color:var(--wrong);font-size:13.5px;margin-top:12px;font-weight:600"></div>
+    <div id="lgSwap" class="lgswap" role="region" aria-labelledby="lgSwapT" tabindex="-1" style="display:none">
+      <p class="lgswap-t" id="lgSwapT"></p>
+      <p class="lgswap-b" id="lgSwapB"></p>
+      <button class="btn" id="lgSwapGo" style="width:100%;margin-top:14px"></button>
+      <button type="button" class="link" id="lgSwapNo" style="margin-top:10px">Cancel</button>
+    </div>
     <button class="btn" id="lgGo" style="width:100%;margin-top:18px" disabled>Log in</button>
-    <p style="color:var(--muted);font-size:12px;margin:14px 0 0">One account works on up to two devices — your phone and your computer. If you see a device-limit message, ask your teacher to reset it.</p>
+    <p style="color:var(--muted);font-size:12px;margin:14px 0 0">One account works on two devices — one phone and one computer. New phone or browser? Just log in, and you can switch to it.</p>
   </div></div>`;
   var user=document.getElementById("lgUser"), pass=document.getElementById("lgPass"), go=document.getElementById("lgGo"), err=document.getElementById("lgErr");
   var eye=document.getElementById("lgEye");
@@ -499,13 +510,30 @@ function renderIdGate(){
   /* Enter calls submit() directly and ignores the disabled button, so without
      this a second Enter sent a second login while the first was on its way */
   var busy=false;
-  var submit=function(){
-    if(busy) return;
+  /* PHONE SWAP: when this phone (or computer) is new to the account and the slot
+     is taken, the server says canReplace. We offer "Use this phone" right here;
+     pressing it logs in again with replace:true, which signs the old one out. */
+  var swap=document.getElementById("lgSwap"), swapGo=document.getElementById("lgSwapGo"), swapNo=document.getElementById("lgSwapNo");
+  var isPhone=deviceType()==="mobile", thing=isPhone?"phone":"computer";
+  var hideSwap=function(){ swap.style.display="none"; go.style.display=""; };
+  var showSwap=function(){
+    err.style.display="none";
+    document.getElementById("lgSwapT").textContent="Your account is on another "+thing;
+    document.getElementById("lgSwapB").textContent="This can happen with a new "+thing+", a different browser, or a link opened inside WhatsApp or Facebook. Use this "+thing+" instead? The other one will be signed out. Your progress is kept.";
+    swapGo.textContent="Use this "+thing;
+    swapGo.disabled=false;
+    go.style.display="none";
+    swap.style.display="block";
+    swap.focus();
+  };
+  var done=function(){ busy=false; go.disabled=false; go.textContent="Log in"; swapGo.disabled=false; swapGo.textContent="Use this "+thing; };
+  var doLogin=function(replace){
     var u=user.value.trim().toLowerCase(), p=pass.value; if(!u||!p) return;
-    if(!agree.checked){ showErr("Please agree to the terms and conditions first."); return; }
-    err.style.display="none"; busy=true; go.disabled=true; go.textContent="Logging in…";
-    if(!SYNC_URL){ showErr("The app isn't connected yet. Please tell your teacher."); busy=false; go.textContent="Log in"; go.disabled=false; return; }
-    apiPost({ action:"login", username:u, password:p, deviceId:deviceId(), deviceType:deviceType(), agreedTerms:true, termsVersion:TERMS_VERSION })
+    busy=true; go.disabled=true; go.textContent="Logging in…";
+    if(replace){ swapGo.disabled=true; swapGo.textContent="Switching…"; }
+    var body={ action:"login", username:u, password:p, deviceId:deviceId(), deviceType:deviceType(), agreedTerms:true, termsVersion:TERMS_VERSION };
+    if(replace) body.replace=true;
+    apiPost(body)
       .then(function(res){
         if(res && res.ok){
           setStudent({ name:res.name||u, username:u, id:u, cohort:res.cohort||"", token:res.token, exp:Date.now()+119*86400000 });
@@ -513,13 +541,27 @@ function renderIdGate(){
           startHeartbeat();
           renderHome();
           pullProgress();                            // restore this student's report from any device
+        } else if(res && res.canReplace && !replace){
+          done(); showSwap();
         } else {
+          hideSwap();
           showErr((res&&res.error) || "Login failed. Please try again.");
-          busy=false; go.disabled=false; go.textContent="Log in";
+          done();
         }
       })
-      .catch(function(){ showErr("Can't reach the server. Check your internet and try again."); busy=false; go.disabled=false; go.textContent="Log in"; });
+      .catch(function(){ hideSwap(); showErr("Can't reach the server. Check your internet and try again."); done(); });
   };
+  var submit=function(){
+    if(busy) return;
+    var u=user.value.trim().toLowerCase(), p=pass.value; if(!u||!p) return;
+    if(!agree.checked){ showErr("Please agree to the terms and conditions first."); return; }
+    err.style.display="none"; hideSwap();
+    if(!SYNC_URL){ showErr("The app isn't connected yet. Please tell your teacher."); return; }
+    doLogin(false);
+  };
+  swapGo.addEventListener("click",function(){ if(!busy) doLogin(true); });
+  swapNo.addEventListener("click",function(){ hideSwap(); go.focus(); });
+  [user,pass].forEach(function(inp){ inp.addEventListener("input",function(){ if(swap.style.display!=="none") hideSwap(); }); });
   [user,pass].forEach(function(inp){
     inp.addEventListener("input",check);
     inp.addEventListener("keydown",function(e){ if(e.key==="Enter" && user.value.trim() && pass.value) submit(); });
